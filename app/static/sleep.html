@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Sleep · Fitbit Air HR</title>
+<link rel="stylesheet" href="vendor/uPlot.min.css">
+<link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/sleep.css">
+</head>
+<body>
+<header class="topbar">
+  <h1>Sleep</h1>
+  <div class="sync">
+    <span id="syncLabel" class="muted">…</span>
+    <button id="syncNow" class="btn small">Sync now</button>
+  </div>
+  <nav class="links">
+    <a href="./" class="btn small ghost">Workouts</a>
+    <a href="spo2.html" class="btn small ghost">SpO2</a>
+    <a href="live.html" class="btn small ghost">Live</a>
+  </nav>
+</header>
+
+<div id="progress" class="progress" hidden><div class="bar indeterminate"><span></span></div><div class="msg"></div></div>
+<div id="banner" class="banner" hidden></div>
+
+<main id="page" class="sleep-page" hidden>
+  <!-- One night: hypnogram, heart rate and SpO2 on one clock -->
+  <section class="card night" aria-labelledby="nightTitle">
+    <div class="night-nav">
+      <button id="prevNight" class="icon-btn" aria-label="Previous night" title="Previous night (←)">‹</button>
+      <div class="night-title">
+        <h2 id="nightTitle">…</h2>
+        <div id="nightSub" class="muted small"></div>
+      </div>
+      <button id="nextNight" class="icon-btn" aria-label="Next night" title="Next night (→)">›</button>
+      <select id="nightPick" aria-label="Choose a night"></select>
+    </div>
+
+    <div class="tiles" id="tiles"></div>
+    <div class="stagebar" id="stageBar" aria-hidden="true"></div>
+
+    <div class="readout" id="readout" aria-live="polite"><span class="muted">Move across the charts to read a moment</span></div>
+    <div class="stack">
+      <div class="panel-label">Sleep stages</div>
+      <div id="hypno" class="c-hypno"></div>
+      <div class="panel-label">Heart rate <span class="muted">bpm, minute average</span></div>
+      <div id="hrChart" class="c-hr"><div class="placeholder muted" hidden></div></div>
+      <div class="panel-label">SpO2 <span class="muted">% each minute · shaded below <span class="lowPct">90</span>%</span></div>
+      <div id="spo2Chart" class="c-spo2"><div class="placeholder muted" hidden></div></div>
+    </div>
+    <div class="legend small" id="stageLegend"></div>
+
+    <h3 class="sub">By stage this night</h3>
+    <div class="table-wrap"><table class="bystage" id="byStage"></table></div>
+  </section>
+
+  <!-- Across nights -->
+  <section class="card trends" aria-labelledby="trendTitle">
+    <div class="card-head">
+      <h2 id="trendTitle">Night after night</h2>
+      <div class="seg" role="group" aria-label="How many nights">
+        <button class="seg-btn" data-range="14">2 wks</button>
+        <button class="seg-btn" data-range="30">30 nights</button>
+        <button class="seg-btn" data-range="90">90 nights</button>
+        <button class="seg-btn" data-range="0">All</button>
+      </div>
+    </div>
+    <div class="readout" id="trendReadout"><span class="muted">Tap a night to open it above</span></div>
+    <div class="panel-label">Sleep stages <span class="muted">hours</span></div>
+    <div id="tStages" class="c-tstages"></div>
+    <div class="panel-label">Heart rate while asleep <span class="muted">bpm</span>
+      <span class="key"><span class="sw line"></span>Average</span><span class="key"><span class="sw dash"></span>Lowest 5 min</span></div>
+    <div id="tHr" class="c-tline"></div>
+    <div class="panel-label">SpO2 while asleep <span class="muted">%</span>
+      <span class="key"><span class="sw line"></span>Average</span><span class="key"><span class="sw dash"></span>Lowest</span></div>
+    <div id="tSpo2" class="c-tline"></div>
+  </section>
+
+  <!-- How it all connects -->
+  <section class="card corr" aria-labelledby="corrTitle">
+    <div class="card-head">
+      <h2 id="corrTitle">How they connect</h2>
+      <a href="api/sleep/export.csv" class="btn small ghost" download>Export CSV</a>
+    </div>
+    <ul class="insights" id="insights"></ul>
+
+    <div class="grid2">
+      <div>
+        <h3 class="sub">Heart rate by stage</h3>
+        <div class="profile" id="profHr"></div>
+      </div>
+      <div>
+        <h3 class="sub">SpO2 by stage</h3>
+        <div class="profile" id="profSpo2"></div>
+      </div>
+    </div>
+    <p class="muted small note">Averages of every minute in each stage, over all your nights. The difference in brackets is against each night's own average, so a high-HR night doesn't skew it.</p>
+
+    <div class="grid2 wide-left">
+      <div>
+        <h3 class="sub">Correlation between nights</h3>
+        <div class="matrix-wrap"><div class="matrix" id="matrix"></div></div>
+        <div class="scale small muted"><span>−1 opposite</span><span class="ramp"></span><span>+1 together</span></div>
+      </div>
+      <div>
+        <h3 class="sub">Compare any two</h3>
+        <div class="pickers">
+          <label>Across <select id="sx"></select></label>
+          <label>Up <select id="sy"></select></label>
+        </div>
+        <div id="scatter" class="c-scatter"><div class="tip" hidden></div></div>
+        <div id="scatterCap" class="muted small"></div>
+      </div>
+    </div>
+    <p class="muted small note">Correlation shows what moves together, not what causes what. With fewer than 10 nights the numbers are greyed out.</p>
+  </section>
+</main>
+
+<div id="empty" class="empty" hidden></div>
+
+<script type="module" src="js/sleep.js"></script>
+</body>
+</html>

@@ -7,6 +7,7 @@ Endpoints, data types and scopes were confirmed against the v4 discovery documen
   daily-heart-rate-zones -> googlehealth.health_metrics_and_measurements.readonly
   oxygen-saturation      -> googlehealth.health_metrics_and_measurements.readonly
   daily-oxygen-saturation-> googlehealth.health_metrics_and_measurements.readonly
+  sleep                  -> googlehealth.sleep.readonly (optional: only the Sleep page needs it)
 Only GET requests are ever made to health.googleapis.com.
 """
 from __future__ import annotations
@@ -25,10 +26,14 @@ API = "https://health.googleapis.com/v4"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 REDIRECT_URI = "https://www.google.com"
-SCOPES = [
+SLEEP_SCOPE = "https://www.googleapis.com/auth/googlehealth.sleep.readonly"
+# Workouts, heart rate and SpO2 need these two. Sleep is asked for too, but a token without it
+# still works for everything except the Sleep page (tokens from before the Sleep page lack it).
+CORE_SCOPES = [
     "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly",
     "https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly",
 ]
+SCOPES = CORE_SCOPES + [SLEEP_SCOPE]
 RETRY_STATUSES = (429, 500, 503, 504)
 MIN_INTERVAL = 0.25  # seconds between requests: max 4 req/s, below the 300/min per-user quota
 
@@ -115,11 +120,23 @@ class GoogleHealth:
         if "refresh_token" not in tok:
             raise ValueError("Google didn't return a refresh token. Remove the app at "
                              "myaccount.google.com/permissions, then authorize again.")
-        missing = [s for s in SCOPES if s not in tok.get("scope", "").split()]
+        granted = tok.get("scope", "").split()
+        missing = [s for s in CORE_SCOPES if s not in granted]
         if missing:
-            raise ValueError("Both Google Health permissions are needed. Authorize again and tick every box.")
+            raise ValueError("The activity and health-metrics permissions are needed. Authorize again and tick every box.")
         self._save_token(tok)
-        return {"refresh_token_expires_in": tok.get("refresh_token_expires_in")}
+        return {"refresh_token_expires_in": tok.get("refresh_token_expires_in"),
+                "sleep_granted": SLEEP_SCOPE in granted}
+
+    def has_scope(self, scope: str) -> bool | None:
+        """True/False from the scopes Google granted with the token; None if the token doesn't say."""
+        try:
+            tok = json.loads(self.token_path.read_text())
+        except (OSError, ValueError):
+            return None
+        if not tok.get("scope"):
+            return None
+        return scope in tok["scope"].split()
 
     def _save_token(self, tok: dict) -> None:
         tok = dict(tok)
@@ -127,6 +144,8 @@ class GoogleHealth:
         try:
             old = json.loads(self.token_path.read_text())
             tok.setdefault("refresh_token", old.get("refresh_token"))
+            if old.get("scope"):
+                tok.setdefault("scope", old["scope"])
         except (OSError, ValueError):
             pass
         self.token_path.parent.mkdir(parents=True, exist_ok=True)
@@ -280,6 +299,12 @@ class GoogleHealth:
         flt = (f'daily_oxygen_saturation.date >= "{date_from}" AND '
                f'daily_oxygen_saturation.date < "{date_to_exclusive}"')
         return self._all("daily-oxygen-saturation", {"filter": flt, "pageSize": 1000})
+
+    def sleep_sessions(self, end_from_rfc3339: str, end_to_rfc3339: str) -> list[dict]:
+        """Sleep sessions (with stages) that ended in [from, to)."""
+        flt = (f'sleep.interval.end_time >= "{end_from_rfc3339}" AND '
+               f'sleep.interval.end_time < "{end_to_rfc3339}"')
+        return self._all("sleep", {"filter": flt, "pageSize": 25})
 
     def _all(self, data_type: str, params: dict) -> list[dict]:
         out, token = [], None

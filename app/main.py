@@ -18,9 +18,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import config
+from . import sleep as S
 from . import zones as Z
 from .db import DB
-from .google import GoogleHealth
+from .google import SLEEP_SCOPE, GoogleHealth
 from .sync import SyncManager
 
 STATIC = Path(__file__).parent / "static"
@@ -50,7 +51,9 @@ def create_app(db: DB | None = None, client: GoogleHealth | None = None) -> Fast
             auth = "ok"
         else:
             auth = "revoked" if client.was_revoked() else "needed"
-        return {"auth": auth, "sync": sync.status(), "settings": db.settings(), "tz": config.DISPLAY_TZ}
+        has_sleep = getattr(client, "has_scope", lambda s: None)(SLEEP_SCOPE)
+        return {"auth": auth, "sync": sync.status(), "settings": db.settings(), "tz": config.DISPLAY_TZ,
+                "scopes": {"sleep": has_sleep is not False}}
 
     @app.get("/api/auth/url")
     def auth_url():
@@ -197,6 +200,84 @@ def create_app(db: DB | None = None, client: GoogleHealth | None = None) -> Fast
             wr.writerow([r["night"], utc.strftime("%Y-%m-%dT%H:%M:%SZ"), utc.astimezone(tz).isoformat(), r["pct"]])
         return Response(buf.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": 'attachment; filename="spo2-samples.csv"'})
+
+    # ----------------------------------------------------------- sleep ----
+    def anchor_for(night: str) -> int:
+        """18:00 local the evening before the night's date: the zero point of its clock-time axis."""
+        tz = ZoneInfo(config.DISPLAY_TZ)
+        return int((dt.datetime.combine(dt.date.fromisoformat(night), dt.time(0), tz)
+                    - dt.timedelta(hours=6)).timestamp())
+
+    def pick_main(sessions: list[dict]) -> dict:
+        """Google's main sleep for the night, else the longest that isn't a nap."""
+        flagged = [s for s in sessions if s["main_sleep"] and not s["nap"]]
+        pool = flagged or [s for s in sessions if not s["nap"]] or sessions
+        return max(pool, key=lambda s: s["end_ts"] - s["start_ts"])
+
+    def sleep_by_night() -> dict[str, list[dict]]:
+        by: dict[str, list[dict]] = {}
+        for s in db.sleep_sessions():
+            by.setdefault(s["night"], []).append(s)
+        return by
+
+    def night_summary(night: str, sessions: list[dict]) -> dict:
+        main = pick_main(sessions)
+        anchor = anchor_for(night)
+        hr = db.sleep_hr(main["start_ts"], main["end_ts"])
+        spo2 = db.spo2_between(main["start_ts"], main["end_ts"])
+        others = [s for s in sessions if s is not main]
+        return {"night": night, "session_id": main["id"], "start_ts": main["start_ts"], "end_ts": main["end_ts"],
+                "anchor_ts": anchor, "sleep_type": main["sleep_type"], "hr_status": main["hr_status"],
+                "naps": len(others), "nap_minutes": round(sum(s["end_ts"] - s["start_ts"] for s in others) / 60),
+                "metrics": S.night_metrics(main, hr, spo2, anchor, config.SPO2_LOW_PCT),
+                "_main": main, "_hr": hr, "_spo2": spo2}
+
+    def public(n: dict) -> dict:
+        return {k: v for k, v in n.items() if not k.startswith("_")}
+
+    @app.get("/api/sleep")
+    def sleep_nights():
+        """Every night (newest first) with its stage totals, HR and SpO2, plus how they correlate."""
+        nights = [public(night_summary(k, v)) for k, v in sleep_by_night().items()]
+        nights.sort(key=lambda n: n["night"], reverse=True)
+        profile = S.stage_profile(nights)
+        matrix = S.correlation_matrix(nights)
+        err = db.kv_get("sleep_error")
+        has_sleep = getattr(client, "has_scope", lambda s: None)(SLEEP_SCOPE)
+        return {"nights": nights, "stage_profile": profile, "correlations": matrix,
+                "insights": S.insights(nights, profile, matrix),
+                "low_pct": config.SPO2_LOW_PCT,
+                "scope_ok": has_sleep is not False and not (err and err.get("kind") == "scope"),
+                "error": err.get("message") if err and err.get("kind") == "api" else None,
+                "backfill_complete": bool(db.kv_get("sleep_backfill_complete", False))}
+
+    @app.get("/api/sleep/night/{night}")
+    def sleep_night(night: str):
+        sessions = sleep_by_night().get(night)
+        if not sessions:
+            raise HTTPException(404, "No sleep recorded for that night")
+        n = night_summary(night, sessions)
+        main = n["_main"]
+        return {**public(n), "stages": main["stages"],
+                "hr": {"ts": [t for t, _ in n["_hr"]], "bpm": [b for _, b in n["_hr"]]},
+                "spo2": {"ts": [t for t, _ in n["_spo2"]], "pct": [p for _, p in n["_spo2"]]},
+                "low_pct": config.SPO2_LOW_PCT, "spo2_gap_seconds": config.SPO2_GAP_SECONDS}
+
+    @app.get("/api/sleep/export.csv")
+    def sleep_export():
+        tz = ZoneInfo(config.DISPLAY_TZ)
+        cols = ["asleep_min", "in_bed_min", "deep_min", "rem_min", "light_min", "awake_min", "efficiency",
+                "hr_avg", "hr_low", "spo2_avg", "spo2_min", "spo2_low_min", "hr_spo2_r"]
+        buf = io.StringIO()
+        wr = csv.writer(buf)
+        wr.writerow(["night", "bedtime_local", "wake_local", *cols])
+        for k, v in sorted(sleep_by_night().items()):
+            n = night_summary(k, v)
+            m = n["metrics"]
+            wr.writerow([k, dt.datetime.fromtimestamp(n["start_ts"], tz).isoformat(),
+                         dt.datetime.fromtimestamp(n["end_ts"], tz).isoformat(), *[m.get(c) for c in cols]])
+        return Response(buf.getvalue(), media_type="text/csv",
+                        headers={"Content-Disposition": 'attachment; filename="sleep-nights.csv"'})
 
     def export_rows(w: dict):
         tz = ZoneInfo(config.DISPLAY_TZ)

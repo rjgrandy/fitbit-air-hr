@@ -11,9 +11,10 @@ Sources: the v4 discovery document (`health.googleapis.com/$discovery/rest?versi
 | Workouts | `GET /v4/users/me/dataTypes/exercise/dataPoints` (session type, newest first, max page size 25) | `googlehealth.activity_and_fitness.readonly` |
 | HR samples | `GET /v4/users/me/dataTypes/heart-rate/dataPoints?filter=heart_rate.sample_time.physical_time >= "…" AND heart_rate.sample_time.physical_time < "…"` (1 s storage resolution, page size up to 10,000) | `googlehealth.health_metrics_and_measurements.readonly` |
 | HR zones | `GET /v4/users/me/dataTypes/daily-heart-rate-zones/dataPoints?filter=daily_heart_rate_zones.date >= "YYYY-MM-DD" AND …` (LIGHT / MODERATE / VIGOROUS / PEAK, min and max bpm per day, Karvonen-based) | `googlehealth.health_metrics_and_measurements.readonly` |
+| Sleep sessions | `GET /v4/users/me/dataTypes/sleep/dataPoints?filter=sleep.interval.end_time >= "…" AND sleep.interval.end_time < "…"` (session type with stages AWAKE / LIGHT / DEEP / REM, or CLASSIC AWAKE / RESTLESS / ASLEEP; discovery revision 20261123) | `googlehealth.sleep.readonly` |
 | Linked-profile check | `GET /v4/users/me/identity` (gives `400 ACCOUNT_NOT_LINKED` if the profile isn't linked) | any of the above |
 
-We need just those **two scopes**. Each workout also comes with `metricsSummary` (average HR, calories, Google's own time-in-zone totals). It has no max HR field, so the app will work out max HR from the samples.
+Workouts, heart rate and SpO2 need just the first **two scopes**. The Sleep page adds a third, `googlehealth.sleep.readonly`; without it everything else still works and the Sleep page asks you to re-authorize. Each workout also comes with `metricsSummary` (average HR, calories, Google's own time-in-zone totals). It has no max HR field, so the app will work out max HR from the samples.
 
 Rate limits are 300 requests a minute per user. The script backs off exponentially, with jitter, on 429, 503 and 504.
 
@@ -26,9 +27,10 @@ Rate limits are 300 requests a minute per user. The script backs off exponential
    - Audience / User type: **External**.
    - Contact email: yours. Accept the policy and click **Create**.
    - Then open **Branding**. Google won't publish an External app until it has an app name, support email, **home page URL** and **privacy policy URL**. Host the two pages in `docs/github-pages/` at a public `rjgrandy.github.io` repo. Set Home page to `https://rjgrandy.github.io/`, and set Privacy policy and Terms to `https://rjgrandy.github.io/privacy.html`. Add `rjgrandy.github.io` under Authorized domains, then click **Save**. Leave the logo empty, because a logo triggers verification.
-4. Add the scopes under **Data Access** → **Add or remove scopes**. Search for "Google Health API" and tick only these two:
+4. Add the scopes under **Data Access** → **Add or remove scopes**. Search for "Google Health API" and tick only these three:
    - `.../auth/googlehealth.activity_and_fitness.readonly`
    - `.../auth/googlehealth.health_metrics_and_measurements.readonly`
+   - `.../auth/googlehealth.sleep.readonly` (for the Sleep page)
 
    Click **Update**, then **Save**.
 5. Publish the app under **Audience**: click **Publish app** to change the publishing status from *Testing* to **In production**, and confirm. Don't submit it for verification. According to the setup page, an unverified client is capped at 100 users and works fine in production. Refresh tokens from a *Testing* app expire after 7 days, but production tokens only expire if they're revoked or go unused for about 6 months.
