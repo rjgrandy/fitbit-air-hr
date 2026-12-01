@@ -135,11 +135,15 @@ def night_metrics(session: dict, hr: list[tuple[int, float]], spo2: list[tuple[i
             ys.append(v)
     r, n = pearson(xs, ys)
 
+    staged = session.get("sleep_type") == "STAGES" or any(k in mins for k in ("DEEP", "REM", "LIGHT"))
+
+    def stage_total(k):
+        return round(mins.get(k, 0)) if staged else None
+
     return {
         "in_bed_min": round(in_bed), "asleep_min": round(asleep), "awake_min": round(awake),
-        "deep_min": round(mins["DEEP"]) if "DEEP" in mins else None,
-        "rem_min": round(mins["REM"]) if "REM" in mins else None,
-        "light_min": round(mins["LIGHT"]) if "LIGHT" in mins else None,
+        # A staged night with no deep (or REM) had zero of it, which still counts; classic sleep has no such stages.
+        "deep_min": stage_total("DEEP"), "rem_min": stage_total("REM"), "light_min": stage_total("LIGHT"),
         "efficiency": r1(100 * asleep / in_bed) if in_bed else None,
         "bedtime_h": round((session["start_ts"] - anchor_ts) / 3600, 3),
         "wake_h": round((session["end_ts"] - anchor_ts) / 3600, 3),

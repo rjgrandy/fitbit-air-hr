@@ -165,3 +165,12 @@ def test_sleep_filter_uses_end_time():
     g._all = lambda t, p: seen.update(t=t, **p) or []
     g.sleep_sessions(iso(BED)[:19] + "Z", iso(NOW)[:19] + "Z")
     assert seen["t"] == "sleep" and seen["filter"].startswith('sleep.interval.end_time >= "2026-11-24T04:00:00Z"')
+
+
+def test_staged_night_without_deep_counts_zero_not_missing():
+    p = parse_sleep(sleep_point(1, BED, [(10, "AWAKE"), (200, "LIGHT")]))
+    m = S.night_metrics({**p, "stages": json.loads(p["stages_json"])}, [], [], anchor_ts=BED - 4 * 3600)
+    assert m["deep_min"] == 0 and m["rem_min"] == 0 and m["light_min"] == 200
+    classic = {"start_ts": BED, "end_ts": BED + 3600, "sleep_type": "CLASSIC",
+               "stages": [[BED, BED + 3600, "ASLEEP"]]}
+    assert S.night_metrics(classic, [], [], anchor_ts=BED)["deep_min"] is None

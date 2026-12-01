@@ -586,10 +586,13 @@ function renderScatter() {
   };
   const fmt = (m) => (u, vals) => vals.map((v) => (m.unit === "clock" ? clockFromAnchor(v) : m.unit === "min" ? (v >= 60 ? `${Math.floor(v / 60)}h${v % 60 ? String(Math.round(v % 60)).padStart(2, "0") : ""}` : `${Math.round(v)}m`) : `${num(v, 1)}${m.unit === "%" ? "%" : ""}`));
   const tip = box.querySelector(".tip");
+  let ring = box.querySelector(".ring");
+  if (!ring) { ring = document.createElement("div"); ring.className = "ring"; box.appendChild(ring); }
+  ring.hidden = true;
+  let hover = null;
   charts.scatter = new uPlot({
     ...size(box, 300), legend: { show: false }, select: { show: false }, padding: [8, 14, 0, 0],
-    cursor: { y: false, points: { size: 10 }, drag: { x: false, y: false, setScale: false },
-      dataIdx: (u, sIdx, idx) => idx },
+    cursor: { x: false, y: false, points: { show: false }, drag: { x: false, y: false, setScale: false } },
     scales: { x: { time: false, range: () => [xa, xb] }, y: { range: () => [ya, yb] } },
     axes: [
       { stroke: fg, grid: { stroke: grid }, ticks: { show: false }, font: AXIS_FONT, size: 34, gap: 2, splits: splitsFor(mx, xa, xb), values: fmt(mx), label: mx.label, labelSize: 14, labelFont: "11px system-ui" },
@@ -617,9 +620,21 @@ function renderScatter() {
         }
       })],
       setCursor: [(u) => {
-        const i = u.cursor.idx;
-        if (i == null) { tip.hidden = true; return; }
-        const p = pts[i];
+        // uPlot's own cursor index only looks at x, so nights sharing an x value would be
+        // unreachable: pick the dot nearest the pointer in both directions instead.
+        const { left, top } = u.cursor;
+        let best = null, bestD = 24 ** 2;
+        if (left != null && left >= 0) pts.forEach((q, k) => {
+          const dx = u.valToPos(q.x, "x") - left, dy = u.valToPos(q.y, "y") - top;
+          if (dx * dx + dy * dy < bestD) { bestD = dx * dx + dy * dy; best = k; }
+        });
+        hover = best;
+        if (best == null) { tip.hidden = true; ring.hidden = true; u.over.style.cursor = ""; return; }
+        const p = pts[best];
+        ring.hidden = false;
+        ring.style.left = `${u.valToPos(p.x, "x") + u.over.offsetLeft}px`;
+        ring.style.top = `${u.valToPos(p.y, "y") + u.over.offsetTop}px`;
+        u.over.style.cursor = "pointer";
         tip.hidden = false;
         tip.textContent = `${dayFmt.format(new Date(nightTs(p.n.night) * 1000))} · ${fmtMetric(mx.key, p.x)} · ${fmtMetric(my.key, p.y)}`;
         const x = u.valToPos(p.x, "x") + u.over.offsetLeft;
@@ -629,8 +644,7 @@ function renderScatter() {
   }, [xsV, ysV], box);
   attachTouch(charts.scatter);
   charts.scatter.over.addEventListener("click", () => {
-    const i = charts.scatter.cursor.idx;
-    if (i != null) selectNight(nights.indexOf(pts[i].n), { scroll: true });
+    if (hover != null) selectNight(nights.indexOf(pts[hover].n), { scroll: true });
   });
 }
 

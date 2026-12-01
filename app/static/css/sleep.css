@@ -120,6 +120,8 @@ h3.sub { font-size: .85rem; margin: 16px 0 8px; color: var(--muted); font-weight
                   border-radius: 8px; padding: 6px 8px; min-height: 36px; }
 .c-scatter .tip, .c-tstages .tip { position: absolute; top: 2px; transform: translateX(-50%); pointer-events: none; z-index: 2; white-space: nowrap;
   background: var(--fg); color: var(--bg); font-size: .75rem; padding: 2px 6px; border-radius: 6px; font-variant-numeric: tabular-nums; }
+.c-scatter .ring { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
+  border: 2px solid var(--fg); pointer-events: none; z-index: 2; }
 #scatterCap { margin-top: 4px; min-height: 1.2em; }
 
 .banner .scope-steps { margin: 6px 0; }
