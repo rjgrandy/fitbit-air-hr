@@ -385,7 +385,7 @@ function showAuthBanner(revoked) {
     <h2>${revoked ? "Re-authorize Google Health" : "Connect Google Health"}</h2>
     ${revoked ? "<p>Google access was revoked or expired, so syncing has stopped. Your saved workouts are still here.</p>" : ""}
     <ol>
-      <li><button class="btn small" id="authOpen">Open Google sign-in</button> Sign in, click through the "unverified app" warning, and allow both permissions.</li>
+      <li><button class="btn small" id="authOpen">Open Google sign-in</button> Sign in, click through the "unverified app" warning, and allow every permission.</li>
       <li>You'll land on google.com. Copy the whole address-bar URL and paste it here:</li>
     </ol>
     <input type="text" id="authCode" placeholder="https://www.google.com/?code=…" autocomplete="off" spellcheck="false">

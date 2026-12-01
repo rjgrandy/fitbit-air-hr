@@ -43,6 +43,9 @@ class FakeGoogle:
         self.spo2 = []        # [(epoch_s, pct)]
         self.spo2_daily = {}  # 'YYYY-MM-DD' -> (avg, lower, upper)
         self.spo2_calls = []
+        self.sleeps = []      # sleep data points (see sleep_point)
+        self.sleep_calls = []
+        self.sleep_scope = True
 
     def _tick(self):
         self.calls += 1
@@ -51,6 +54,9 @@ class FakeGoogle:
 
     def has_token(self):
         return self.token
+
+    def has_scope(self, scope):
+        return self.sleep_scope if scope.endswith("sleep.readonly") else True
 
     def list_exercises(self, page_token=None, civil_start_before=None, civil_start_from=None):
         self._tick()
@@ -112,3 +118,29 @@ class FakeGoogle:
                 out.append({"dailyOxygenSaturation": {"date": {"year": y, "month": m, "day": dd},
                             "averagePercentage": avg, "lowerBoundPercentage": lo, "upperBoundPercentage": hi}})
         return out
+
+    def sleep_sessions(self, start, end):
+        self._tick()
+        self.sleep_calls.append((start, end))
+        a = dt.datetime.fromisoformat(start.replace("Z", "+00:00")).timestamp()
+        b = dt.datetime.fromisoformat(end.replace("Z", "+00:00")).timestamp()
+
+        def end_ts(p):
+            return dt.datetime.fromisoformat(p["sleep"]["interval"]["endTime"][:19] + "+00:00").timestamp()
+        return [p for p in self.sleeps if a <= end_ts(p) < b]
+
+
+def sleep_point(i, start, stages, main=True, nap=False, update="1"):
+    """stages: [(minutes, "TYPE"), ...] back to back from `start`."""
+    segs, t = [], start
+    for mins, kind in stages:
+        segs.append({"type": kind, "startTime": iso(t), "endTime": iso(t + mins * 60),
+                     "startUtcOffset": "-21600s", "endUtcOffset": "-21600s"})
+        t += mins * 60
+    asleep = sum(m for m, k in stages if k != "AWAKE")
+    return {"name": f"users/123/dataTypes/sleep/dataPoints/sl{i:05d}",
+            "sleep": {"type": "STAGES", "interval": {"startTime": iso(start), "endTime": iso(t),
+                                                      "startUtcOffset": "-21600s", "endUtcOffset": "-21600s"},
+                      "stages": segs, "updateTime": f"2026-01-01T00:00:0{update}Z",
+                      "metadata": {"mainSleep": main, "nap": nap, "processed": True},
+                      "summary": {"minutesAsleep": str(asleep), "minutesAwake": str(sum(m for m, k in stages if k == "AWAKE"))}}}

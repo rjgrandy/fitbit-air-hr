@@ -77,6 +77,34 @@ CREATE TABLE IF NOT EXISTS spo2_daily (
     sd_pct    REAL
 );
 
+-- Google sleep sessions. `night` is the local date the sleep ends on, the same key the SpO2
+-- tables use. Stages are JSON [[start_ts, end_ts, "DEEP"], ...] sorted by start.
+CREATE TABLE IF NOT EXISTS sleep_sessions (
+    id             TEXT PRIMARY KEY,
+    start_ts       INTEGER NOT NULL,
+    end_ts         INTEGER NOT NULL,
+    utc_offset_s   INTEGER,
+    night          TEXT NOT NULL,
+    sleep_type     TEXT,                 -- STAGES | CLASSIC
+    main_sleep     INTEGER NOT NULL DEFAULT 0,
+    nap            INTEGER NOT NULL DEFAULT 0,
+    minutes_asleep INTEGER,
+    minutes_awake  INTEGER,
+    stages_json    TEXT NOT NULL,
+    update_time    TEXT,
+    hr_status      TEXT NOT NULL DEFAULT 'pending',  -- pending | ok | none
+    hr_fetched_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS sleep_sessions_night ON sleep_sessions(night);
+CREATE INDEX IF NOT EXISTS sleep_sessions_end ON sleep_sessions(end_ts);
+
+-- Heart rate while asleep, averaged per minute (the band reports every 1-3 s; a minute is plenty
+-- to line up with stages and SpO2, and keeps a night to ~500 rows).
+CREATE TABLE IF NOT EXISTS sleep_hr (
+    ts  INTEGER PRIMARY KEY,             -- UTC epoch seconds, start of the minute
+    bpm REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -276,6 +304,75 @@ class DB:
 
     def spo2_samples(self, night: str) -> list[tuple[int, float]]:
         return [(r["ts"], r["pct"]) for r in self.q("SELECT ts, pct FROM spo2_samples WHERE night=? ORDER BY ts", (night,))]
+
+    # ---- sleep ----
+    def replace_sleep_sessions(self, end_from: int, end_to: int, sessions: list[dict]) -> list[str]:
+        """Make sessions ending in [end_from, end_to) match Google. Returns the ids whose HR needs
+        fetching: new sessions, and ones Google changed since last time."""
+        with self.lock:
+            self.conn.execute("BEGIN")
+            try:
+                old = {r["id"]: r for r in self.conn.execute(
+                    "SELECT id, start_ts, end_ts, update_time, hr_status FROM sleep_sessions WHERE end_ts >= ? AND end_ts < ?",
+                    (end_from, end_to)).fetchall()}
+                keep = {s["id"] for s in sessions}
+                gone = [i for i in old if i not in keep]
+                self.conn.executemany("DELETE FROM sleep_sessions WHERE id=?", [(i,) for i in gone])
+                refetch = []
+                for s in sessions:
+                    o = old.get(s["id"])
+                    changed = (o is None or o["start_ts"] != s["start_ts"] or o["end_ts"] != s["end_ts"]
+                               or o["update_time"] != s.get("update_time"))
+                    if changed or o["hr_status"] == "pending":
+                        refetch.append(s["id"])
+                    self.conn.execute(
+                        """INSERT INTO sleep_sessions(id,start_ts,end_ts,utc_offset_s,night,sleep_type,main_sleep,nap,
+                               minutes_asleep,minutes_awake,stages_json,update_time,hr_status)
+                           VALUES(:id,:start_ts,:end_ts,:utc_offset_s,:night,:sleep_type,:main_sleep,:nap,
+                               :minutes_asleep,:minutes_awake,:stages_json,:update_time,'pending')
+                           ON CONFLICT(id) DO UPDATE SET start_ts=excluded.start_ts, end_ts=excluded.end_ts,
+                               utc_offset_s=excluded.utc_offset_s, night=excluded.night, sleep_type=excluded.sleep_type,
+                               main_sleep=excluded.main_sleep, nap=excluded.nap, minutes_asleep=excluded.minutes_asleep,
+                               minutes_awake=excluded.minutes_awake, stages_json=excluded.stages_json,
+                               update_time=excluded.update_time,
+                               hr_status=CASE WHEN :changed THEN 'pending' ELSE sleep_sessions.hr_status END""",
+                        {**s, "changed": int(changed)})
+                self.conn.execute("COMMIT")
+            except Exception:
+                self.conn.execute("ROLLBACK")
+                raise
+        return refetch
+
+    def save_sleep_hr(self, session_id: str, start_ts: int, end_ts: int, minutes: list[tuple[int, float]],
+                      fetched_at: int) -> None:
+        with self.lock:
+            self.conn.execute("BEGIN")
+            try:
+                self.conn.execute("DELETE FROM sleep_hr WHERE ts >= ? AND ts < ?", (start_ts, end_ts))
+                self.conn.executemany("INSERT OR REPLACE INTO sleep_hr(ts,bpm) VALUES(?,?)", minutes)
+                self.conn.execute("UPDATE sleep_sessions SET hr_status=?, hr_fetched_at=? WHERE id=?",
+                                  ("ok" if minutes else "none", fetched_at, session_id))
+                self.conn.execute("COMMIT")
+            except Exception:
+                self.conn.execute("ROLLBACK")
+                raise
+
+    def sleep_sessions(self) -> list[dict]:
+        rows = self.q("SELECT * FROM sleep_sessions ORDER BY start_ts DESC")
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["stages"] = json.loads(d.pop("stages_json"))
+            out.append(d)
+        return out
+
+    def sleep_hr(self, start_ts: int, end_ts: int) -> list[tuple[int, float]]:
+        return [(r["ts"], r["bpm"]) for r in self.q(
+            "SELECT ts, bpm FROM sleep_hr WHERE ts >= ? AND ts < ? ORDER BY ts", (start_ts, end_ts))]
+
+    def spo2_between(self, start_ts: int, end_ts: int) -> list[tuple[int, float]]:
+        return [(r["ts"], r["pct"]) for r in self.q(
+            "SELECT ts, pct FROM spo2_samples WHERE ts >= ? AND ts < ? ORDER BY ts", (start_ts, end_ts))]
 
     def workout(self, workout_id: str) -> dict | None:
         r = self.q("SELECT * FROM workouts WHERE id=?", (workout_id,))

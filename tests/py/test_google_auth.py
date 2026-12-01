@@ -30,7 +30,7 @@ def test_exchange_code_accepts_full_redirect_url(tmp_path):
 
 def test_exchange_code_requires_both_scopes(tmp_path):
     g, _ = gh(tmp_path, [{"access_token": "a", "refresh_token": "r", "scope": SCOPES[0]}])
-    with pytest.raises(ValueError, match="Both"):
+    with pytest.raises(ValueError, match="activity and health-metrics"):
         g.exchange_code("abc")
 
 

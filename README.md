@@ -4,6 +4,7 @@ A self-hosted, single-user web app for the heart rate from your Google Fitbit Ai
 
 - **History.** Every workout, newest first, each with a heart-rate chart over faint zone bands and a time-in-zone bar. Tap one for a zoomable chart, the zone breakdown, recovery heart rate, overlays of past workouts, and CSV/JSON/PNG export. Pin workouts and tag them.
 - **SpO2.** Your nightly blood-oxygen readings: a trend of nightly averages with Google's range, then one row per night with the per-minute SpO2 chart over clock time, minutes below 90%, and CSV export. Uses the same read-only scope as heart rate, so there's nothing new to authorize.
+- **Sleep.** Every night's sleep stages on a hypnogram, with heart rate and SpO2 on the same clock underneath and one cursor across all three. Night after night trends for stages, sleeping heart rate and SpO2, then how they connect: heart rate and SpO2 by stage, a correlation matrix between nights, a scatter to compare any two measures, and plain-English findings. Needs the extra `googlehealth.sleep.readonly` permission (the page walks you through re-authorizing).
 - **Live.** A phone page that reads the band directly over Web Bluetooth and shows a huge zone-colored bpm, a rolling chart and live time in zones.
 
 Data comes from the **Google Health API v4**, read-only. The app never writes, edits or deletes anything in Google Health.
@@ -12,11 +13,11 @@ Data comes from the **Google Health API v4**, read-only. The app never writes, e
 
 | | |
 |---|---|
-| Google access | Two read-only scopes: `googlehealth.activity_and_fitness.readonly` and `googlehealth.health_metrics_and_measurements.readonly`. |
+| Google access | Three read-only scopes: `googlehealth.activity_and_fitness.readonly`, `googlehealth.health_metrics_and_measurements.readonly` and `googlehealth.sleep.readonly` (Sleep page only). |
 | Network | The container port is bound to `127.0.0.1` only. You reach it through `tailscale serve`, which is visible to your tailnet only. No `tailscale funnel`, port forwards, webhooks, public callbacks or tunnels. The app makes outbound calls to Google only. |
 | Login | None. Anyone on your tailnet who can reach the address can use it, so keep the tailnet to your own devices. |
 | Secrets | The OAuth client ID and secret live in `.env`, and the refresh token in `data/token.json` (mode 600). Neither is in the repo. Don't share them. |
-| Your data | Workouts, HR and SpO2 samples, pins, tags and settings stay in a local SQLite file in `data/`. Pins and tags are never sent to Google. |
+| Your data | Workouts, HR and SpO2 samples, sleep stages and overnight HR (one value a minute), pins, tags and settings stay in a local SQLite file in `data/`. Pins and tags are never sent to Google. |
 | Live page | Readings go from the band to your phone's browser and nowhere else. Nothing from a live session is saved. |
 | Sync | Sync runs only while the app is open (on load and when you tap **Sync now**). There is no background job. |
 
@@ -31,7 +32,7 @@ Data comes from the **Google Health API v4**, read-only. The app never writes, e
 Follow [docs/google-setup.md](docs/google-setup.md), section 1. In short:
 
 1. Create a Google Cloud project and enable the **Google Health API**.
-2. On the consent screen, choose **External**, fill in Branding (home page and privacy URLs are required to publish), and add only the two read-only scopes above.
+2. On the consent screen, choose **External**, fill in Branding (home page and privacy URLs are required to publish), and add only the three read-only scopes above.
 3. Under **Audience**, click **Publish app** so it's **In production**. Leave it unverified. In Testing mode, refresh tokens expire after 7 days.
 4. Create a **Web application** OAuth client with the redirect URI `https://www.google.com` exactly.
 5. Put the client ID and secret in `.env` (copy `.env.example`, then `chmod 600 .env`).
@@ -68,7 +69,7 @@ This uses port 8443 because Unraid's web UI already owns 443 on the Tailscale ad
 ## 4. First run
 
 1. Open the tailnet address. The app shows **Connect Google Health**.
-2. Tap **Open Google sign-in**. Google warns that the app isn't verified; click **Advanced → Go to … (unsafe)**. It's your own app. Tick **both** permissions.
+2. Tap **Open Google sign-in**. Google warns that the app isn't verified; click **Advanced → Go to … (unsafe)**. It's your own app. Tick **every** permission.
 3. Google sends you to google.com with `?code=…` in the address bar. Copy that whole URL, paste it into the app and tap **Connect**.
 4. The first sync loads your whole history, newest first, then the heart-rate samples, with a progress bar. If it gets interrupted (closed tab, rate limit, restart), it picks up where it left off next time you open the app.
 5. Open **Settings** to change the chart's bpm range (default 50–200) and the max heart rate used for zones when Google hasn't provided any.

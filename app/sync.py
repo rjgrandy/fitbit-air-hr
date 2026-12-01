@@ -13,6 +13,9 @@ revoked token) picks up where it stopped next time:
 5. SpO2: fetch per-minute oxygen saturation and Google's nightly summary, newest first,
    then page backwards in 30-day chunks until 120 days in a row have no data. A failure
    here is recorded for the SpO2 page and never blocks the workout sync.
+6. Sleep: fetch sleep sessions (with stages) the same way, then the heart rate during each
+   session, averaged per minute. Skipped when the token lacks the sleep scope; errors are
+   recorded for the Sleep page and never block the rest.
 """
 from __future__ import annotations
 
@@ -28,12 +31,15 @@ from zoneinfo import ZoneInfo
 
 from .config import DISPLAY_TZ, POST_WORKOUT_SECONDS
 from .db import DB
-from .google import ApiError, AuthRequired, GoogleHealth, RateLimited
+from .google import SLEEP_SCOPE, ApiError, AuthRequired, GoogleHealth, RateLimited
 
 RECENT_REFETCH_DAYS = 3        # re-check workouts and HR this far back on every sync (late band uploads)
 HR_SETTLE_SECONDS = 6 * 3600   # HR fetched sooner than this after a workout ended is fetched again later
 SPO2_CHUNK_DAYS = 30           # SpO2 is fetched in windows this long (~500 samples a night)
 SPO2_STOP_AFTER_EMPTY = 4      # backfill stops after this many empty windows in a row
+SLEEP_CHUNK_DAYS = 30          # sleep sessions are fetched in windows this long
+SLEEP_STOP_AFTER_EMPTY = 4     # sleep backfill stops after this many empty windows in a row
+SLEEP_STAGE_TYPES = ("AWAKE", "LIGHT", "DEEP", "REM", "ASLEEP", "RESTLESS")
 NIGHT_SHIFT_HOURS = 6          # samples from 18:00 local onwards belong to the next day's night
 
 
@@ -162,6 +168,54 @@ def parse_spo2_daily(points: list[dict]) -> list[dict]:
     return out
 
 
+def parse_sleep(dp: dict) -> dict | None:
+    sl = dp.get("sleep")
+    if not sl or not sl.get("interval"):
+        return None
+    iv = sl["interval"]
+    try:
+        start, end = int(parse_ts(iv["startTime"])), int(parse_ts(iv["endTime"]))
+    except (KeyError, ValueError):
+        return None
+    if end <= start:
+        return None
+    name = dp.get("name") or ""
+    sid = name.rsplit("/", 1)[-1] if "/dataPoints/" in name else \
+        hashlib.sha1(f"sleep|{iv['startTime']}".encode()).hexdigest()[:20]
+    stages = []
+    for st in sl.get("stages") or []:
+        try:
+            a, b = int(parse_ts(st["startTime"])), int(parse_ts(st["endTime"]))
+        except (KeyError, ValueError):
+            continue
+        if st.get("type") in SLEEP_STAGE_TYPES and b > a:
+            stages.append([a, b, st["type"]])
+    stages.sort()
+    md, sm = sl.get("metadata") or {}, sl.get("summary") or {}
+
+    def mins(k):
+        v = sm.get(k)
+        return int(v) if v not in (None, "") else None
+    off = parse_duration(iv.get("startUtcOffset")) if iv.get("startUtcOffset") else None
+    return {
+        "id": sid, "start_ts": start, "end_ts": end, "utc_offset_s": off,
+        "night": night_of(start, off),
+        "sleep_type": sl.get("type") or ("STAGES" if any(s[2] in ("DEEP", "REM", "LIGHT") for s in stages) else "CLASSIC"),
+        "main_sleep": int(bool(md.get("mainSleep"))), "nap": int(bool(md.get("nap"))),
+        "minutes_asleep": mins("minutesAsleep"), "minutes_awake": mins("minutesAwake"),
+        "stages_json": json.dumps(stages, separators=(",", ":")),
+        "update_time": sl.get("updateTime"),
+    }
+
+
+def per_minute(samples: list[tuple[int, int]]) -> list[tuple[int, float]]:
+    """Average HR samples into one value per clock minute."""
+    acc: dict[int, list[int]] = {}
+    for t, bpm in samples:
+        acc.setdefault(t - t % 60, []).append(bpm)
+    return [(m, round(sum(v) / len(v), 1)) for m, v in sorted(acc.items())]
+
+
 def zones_date(dp: dict) -> str | None:
     d = (dp.get("dailyHeartRateZones") or {}).get("date")
     return f"{d['year']:04d}-{d['month']:02d}-{d['day']:02d}" if d else None
@@ -193,6 +247,8 @@ class SyncManager:
                 "workout_count": self.db.q("SELECT COUNT(*) c FROM workouts")[0]["c"],
                 "spo2_error": self.db.kv_get("spo2_error"),
                 "spo2_backfill_complete": bool(self.db.kv_get("spo2_backfill_complete", False)),
+                "sleep_error": self.db.kv_get("sleep_error"),
+                "sleep_backfill_complete": bool(self.db.kv_get("sleep_backfill_complete", False)),
                 "hr_pending": self.db.q("SELECT COUNT(*) c FROM workouts WHERE hr_status='pending'")[0]["c"]}
 
     def start(self) -> bool:
@@ -222,6 +278,8 @@ class SyncManager:
             self.fetch_heart_rate()
             self._phase("spo2", "Loading SpO2…")
             self.sync_spo2()
+            self._phase("sleep", "Loading sleep…")
+            self.sync_sleep()
             self.db.kv_set("last_synced_at", self.now())
             self._phase(None, "")
         except AuthRequired as e:
@@ -397,3 +455,69 @@ class SyncManager:
             self.db.kv_set("spo2_synced_from", a)
             if empty >= SPO2_STOP_AFTER_EMPTY:
                 self.db.kv_set("spo2_backfill_complete", True)
+
+
+    # ---- 6. sleep ----
+    def sync_sleep(self) -> None:
+        """Errors other than auth/rate limits are kept for the Sleep page instead of failing the sync."""
+        has = getattr(self.client, "has_scope", lambda s: None)(SLEEP_SCOPE)
+        if has is False:
+            self.db.kv_set("sleep_error", {"kind": "scope"})
+            return
+        try:
+            self._sleep_recent()
+            self._sleep_backfill()
+            self._sleep_heart_rate()
+            self.db.kv_set("sleep_error", None)
+        except (AuthRequired, RateLimited):
+            raise
+        except ApiError as e:
+            if e.status == 403 and ("SCOPE_INSUFFICIENT" in e.body or "insufficient authentication scopes" in e.body.lower()):
+                self.db.kv_set("sleep_error", {"kind": "scope"})
+            else:
+                self.db.kv_set("sleep_error", {"kind": "api", "message": e.friendly})
+
+    def _sleep_window(self, a: int, b: int) -> int:
+        sessions = [s for s in (parse_sleep(dp) for dp in self.client.sleep_sessions(rfc3339(a), rfc3339(b))) if s]
+        sessions = [s for s in sessions if a <= s["end_ts"] < b]
+        self.db.replace_sleep_sessions(a, b, sessions)
+        return len(sessions)
+
+    def _sleep_recent(self) -> None:
+        now = self.now()
+        have_to = self.db.kv_get("sleep_synced_to")
+        a = have_to - RECENT_REFETCH_DAYS * 86400 if have_to else now - SLEEP_CHUNK_DAYS * 86400
+        if not have_to:
+            self.db.kv_set("sleep_synced_from", a)
+        # HR for a night that just ended may still be uploading: fetch it again on a later sync.
+        self.db.x("""UPDATE sleep_sessions SET hr_status='pending'
+                     WHERE hr_status IN ('ok','none') AND end_ts > ? AND (hr_fetched_at IS NULL OR hr_fetched_at < end_ts + ?)""",
+                  (now - RECENT_REFETCH_DAYS * 86400, HR_SETTLE_SECONDS))
+        while a < now:
+            b = min(a + SLEEP_CHUNK_DAYS * 86400, now + 1)
+            self._sleep_window(a, b)
+            self.db.kv_set("sleep_synced_to", b)
+            a = b
+
+    def _sleep_backfill(self) -> None:
+        while not self.db.kv_get("sleep_backfill_complete", False):
+            b = self.db.kv_get("sleep_synced_from")
+            a = b - SLEEP_CHUNK_DAYS * 86400
+            self.state["message"] = ("Loading sleep history… back to "
+                                     + dt.datetime.fromtimestamp(a, dt.timezone.utc).date().isoformat())
+            n = self._sleep_window(a, b)
+            empty = 0 if n else self.db.kv_get("sleep_empty_windows", 0) + 1
+            self.db.kv_set("sleep_empty_windows", empty)
+            self.db.kv_set("sleep_synced_from", a)
+            if empty >= SLEEP_STOP_AFTER_EMPTY:
+                self.db.kv_set("sleep_backfill_complete", True)
+
+    def _sleep_heart_rate(self) -> None:
+        pending = self.db.q("""SELECT id, start_ts, end_ts FROM sleep_sessions WHERE hr_status='pending'
+                               ORDER BY start_ts DESC""")
+        self.state["total"] = len(pending)
+        for i, s in enumerate(pending):
+            self.state["message"] = f"Loading heart rate during sleep… night {i + 1} of {len(pending)}"
+            points = self.client.heart_rate(rfc3339(s["start_ts"]), rfc3339(s["end_ts"]))
+            self.db.save_sleep_hr(s["id"], s["start_ts"], s["end_ts"], per_minute(parse_hr_points(points)), self.now())
+            self.state["done"] = i + 1
